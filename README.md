@@ -17,7 +17,7 @@ From the project directory on Windows:
 .\run.bat
 ```
 
-On macOS/Linux, make sure `cuffc` is on your `PATH`, then run:
+On macOS/Linux, make sure `cuffc` is executable in the project directory or on your `PATH`, then run:
 
 ```sh
 chmod +x run.sh
@@ -103,4 +103,4 @@ macOS/Linux:
 ./tests/run.sh
 ```
 
-The test runner uses `cuffc --root` so that the test program can import the source modules and read the fixtures. Set `CUFFC` to the compiler executable when it is not available as `cuffc`/`cuffc.exe` on `PATH`.
+The runners use the compiler in the project directory when available; otherwise, they look for `cuffc`/`cuffc.exe` on `PATH`. Set `CUFFC` to use a different compiler executable. The test runner passes `--root` so the test program can import source modules and read fixtures.
