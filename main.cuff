@@ -10,7 +10,7 @@ func logsieve_menu() do:
     boolean running = true
 
     print("============================================================")
-    print("LOGSIEVE — Access Log Analyzer")
+    print("LogSieve — Access Log Analyzer")
     print("A small, offline tool for understanding web server traffic.")
     print("============================================================")
 

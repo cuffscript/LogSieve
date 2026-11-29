@@ -1,4 +1,4 @@
-# LogSieve 1.3.1
+# LogSieve
 
 LogSieve is an offline command-line analyzer for Apache and Nginx access logs. It detects Apache/Nginx **Combined**, **Common**, and **JSON Lines** records and reports traffic volume, HTTP status classes, failing endpoints, client addresses, hourly activity, and response-time statistics.
 
