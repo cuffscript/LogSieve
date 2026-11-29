@@ -115,8 +115,11 @@ func logsieve_parse_line(str line, number line_number) do:
     number bytes = 0
     boolean bytes_present = parsed["bytes"] is not "-"
     if bytes_present do:
-        if parsed["bytes"] matches p"[num]+" do:
+        if parsed["bytes"] matches p"[num]+" and length(parsed["bytes"]) <= 16 do:
             bytes = to_number(parsed["bytes"])
+            if bytes > 9007199254740991 do:
+                return empty
+            end
         else do:
             return empty
         end
@@ -223,6 +226,18 @@ func logsieve_timestamp_hour(any value) do:
     return "unknown"
 end
 
+func logsieve_json_number(any value, number maximum) do:
+    if type_of(value) is "str" do:
+        value = to_number(value) or_else do:
+            return empty
+        end
+    end
+    if type_of(value) is not "number" or value < 0 or value > maximum do:
+        return empty
+    end
+    return value
+end
+
 func logsieve_parse_json_line(str line, number line_number) do:
     global LOGSIEVE_HOUR_PATTERN
     any data = from_json(line) or_else as Error err do:
@@ -236,6 +251,7 @@ func logsieve_parse_json_line(str line, number line_number) do:
     any method_value = logsieve_json_value(data, "request_method", logsieve_json_value(data, "method", empty))
     any target_value = logsieve_json_value(data, "request_uri", logsieve_json_value(data, "uri", logsieve_json_value(data, "path", empty)))
     any status_value = logsieve_json_value(data, "status", logsieve_json_value(data, "status_code", empty))
+    any version_value = logsieve_json_value(data, "http_version", logsieve_json_value(data, "protocol", "1.1"))
     boolean bytes_present = contains(data, "body_bytes_sent") or contains(data, "bytes_sent") or contains(data, "bytes")
     any bytes_value = logsieve_json_value(data, "body_bytes_sent", logsieve_json_value(data, "bytes_sent", logsieve_json_value(data, "bytes", 0)))
     any timestamp_value = logsieve_json_value(data, "time_local", logsieve_json_value(data, "timestamp", logsieve_json_value(data, "time", logsieve_json_value(data, "@timestamp", "-"))))
@@ -260,18 +276,27 @@ func logsieve_parse_json_line(str line, number line_number) do:
         if bytes_value is "-" do:
             bytes_value = 0
             bytes_present = false
-        else if bytes_value matches p"[num]+" do:
+        else if bytes_value matches p"[num]+" and length(bytes_value) <= 16 do:
             bytes_value = to_number(bytes_value)
         else do:
             return empty
         end
     end
-    if type_of(bytes_value) is not "number" or bytes_value < 0 or math_floor(bytes_value) is not bytes_value do:
+    if type_of(bytes_value) is not "number" or bytes_value < 0 or bytes_value > 9007199254740991 or math_floor(bytes_value) is not bytes_value do:
         return empty
     end
 
-    str method = str_upper(method_value)
-    str request = method + " " + target_value + " HTTP/1.1"
+    str method = method_value
+    if type_of(version_value) is not "str" do:
+        version_value = "1.1"
+    end
+    str request = method + " " + target_value + " HTTP/" + version_value
+    if str_starts_with(version_value, "HTTP/") do:
+        request = method + " " + target_value + " " + version_value
+    end
+    if method is "-" and target_value is "-" do:
+        request = "-"
+    end
     map parsed_request = logsieve_parse_request(request)
     str path = "-"
     if parsed_request["valid"] do:
@@ -280,26 +305,25 @@ func logsieve_parse_json_line(str line, number line_number) do:
 
     any duration = empty
     str duration_unit = "ms"
+    any seconds = empty
     if contains(data, "request_time") do:
-        any seconds = data["request_time"]
-        if type_of(seconds) is "number" and seconds >= 0 do:
-            duration = seconds * 1000
-            duration_unit = "s"
+        seconds = logsieve_json_number(data["request_time"], 31536000)
+    end
+    if seconds is empty and contains(data, "upstream_response_time") do:
+        seconds = logsieve_json_number(data["upstream_response_time"], 31536000)
+    end
+    if seconds is not empty do:
+        duration = seconds * 1000
+        duration_unit = "s"
+    else do:
+        any milliseconds = empty
+        if contains(data, "latency_ms") do:
+            milliseconds = logsieve_json_number(data["latency_ms"], 31536000000)
         end
-    else if contains(data, "upstream_response_time") do:
-        any seconds = data["upstream_response_time"]
-        if type_of(seconds) is "number" and seconds >= 0 do:
-            duration = seconds * 1000
-            duration_unit = "s"
+        if milliseconds is empty and contains(data, "response_time_ms") do:
+            milliseconds = logsieve_json_number(data["response_time_ms"], 31536000000)
         end
-    else if contains(data, "latency_ms") do:
-        any milliseconds = data["latency_ms"]
-        if type_of(milliseconds) is "number" and milliseconds >= 0 do:
-            duration = milliseconds
-        end
-    else if contains(data, "response_time_ms") do:
-        any milliseconds = data["response_time_ms"]
-        if type_of(milliseconds) is "number" and milliseconds >= 0 do:
+        if milliseconds is not empty do:
             duration = milliseconds
         end
     end
@@ -311,7 +335,7 @@ func logsieve_parse_json_line(str line, number line_number) do:
         "line": line_number, "format": "json", "ip": ip_value,
         "identity": "-", "user": "-", "timestamp": timestamp,
         "hour": hour, "request": request, "method": parsed_request["method"],
-        "http_version": "1.1", "target": target_value, "path": path,
+        "http_version": parsed_request["version"], "target": target_value, "path": path,
         "request_valid": parsed_request["valid"], "status": status_value,
         "bytes": bytes_value, "bytes_present": bytes_present,
         "referer": "-", "agent": to_str(agent_value),

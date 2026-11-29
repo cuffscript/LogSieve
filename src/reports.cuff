@@ -7,6 +7,23 @@ use DLC:string
 use DLC:math
 use DLC:convert
 
+func logsieve_terminal_safe(str value) do:
+    str safe = ""
+    if length(value) > 0 do:
+        loop repeat number i = 1 ~ length(value) do:
+            str character = value[i]
+            number code = str_char_code(character)
+            boolean unsafe = code < 32 or (code >= 127 and code <= 159) or code is 1564 or code is 6158 or code is 8206 or code is 8207 or code is 8232 or code is 8233 or (code >= 8234 and code <= 8238) or (code >= 8294 and code <= 8297)
+            if unsafe do:
+                safe = safe + " "
+            else do:
+                safe = safe + character
+            end
+        end
+    end
+    return safe
+end
+
 func logsieve_human_bytes(number bytes) do:
     if bytes >= 1073741824 do:
         return to_str(math_round(bytes / 1073741824, 2)) + " GiB"
@@ -27,7 +44,7 @@ func logsieve_print_count_table(str title, map counts, number limit) do:
         print("  (no data)")
     else do:
         loop repeat number i = 1 ~ length(rows) do:
-            print("  " + to_str(i) + ". " + rows[i][1] + "  " + to_str(rows[i][2]))
+            print("  " + to_str(i) + ". " + logsieve_terminal_safe(rows[i][1]) + "  " + to_str(rows[i][2]))
         end
     end
 end
@@ -36,7 +53,7 @@ func logsieve_print_summary(map report) do:
     print("\n============================================================")
     print("LOGSIEVE ANALYSIS REPORT")
     print("============================================================")
-    print("Source:          " + report["source"])
+    print("Source:          " + logsieve_terminal_safe(report["source"]))
     print("Generated:       " + report["generated_at"])
     print("Non-empty lines: " + to_str(report["total_lines"]))
     print("Parsed:          " + to_str(report["parsed_lines"]) + " (" + to_str(report["parse_rate"]) + "%)")
@@ -94,7 +111,7 @@ func logsieve_print_path_health(map report, number limit) do:
         end
         number failure_rate = math_round(failures / requests * 100, 2)
         number server_rate = math_round(server_errors / requests * 100, 2)
-        print("  " + path + " | " + to_str(requests) + " req | " + to_str(failures) + " failed (" + to_str(failure_rate) + "%) | " + to_str(server_errors) + " server errors (" + to_str(server_rate) + "%)")
+        print("  " + logsieve_terminal_safe(path) + " | " + to_str(requests) + " req | " + to_str(failures) + " failed (" + to_str(failure_rate) + "%) | " + to_str(server_errors) + " server errors (" + to_str(server_rate) + "%)")
     end
 end
 
@@ -135,7 +152,7 @@ func logsieve_print_failures(map report) do:
     end
     loop repeat number i = 1 ~ length(rows) do:
         map row = rows[i]
-        print("  [" + to_str(row["status"]) + "] " + row["method"] + " " + row["target"] + " | " + row["ip"] + " | " + row["timestamp"])
+        print("  [" + to_str(row["status"]) + "] " + logsieve_terminal_safe(row["method"]) + " " + logsieve_terminal_safe(row["target"]) + " | " + logsieve_terminal_safe(row["ip"]) + " | " + logsieve_terminal_safe(row["timestamp"]))
     end
     if report["failure_count"] > length(rows) do:
         print("  ... " + to_str(report["failure_count"] - length(rows)) + " more failures not retained in memory.")
@@ -150,7 +167,7 @@ func logsieve_print_malformed(map report) do:
         return
     end
     loop repeat number i = 1 ~ length(rows) do:
-        print("  line " + to_str(rows[i]["line"]) + ": " + rows[i]["text"])
+        print("  line " + to_str(rows[i]["line"]) + ": " + logsieve_terminal_safe(rows[i]["text"]))
     end
 end
 

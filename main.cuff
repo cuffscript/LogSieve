@@ -10,7 +10,7 @@ func logsieve_menu() do:
     boolean running = true
 
     print("============================================================")
-    print("LOGSIEVE 1.3.0 — Access Log Analyzer")
+    print("LOGSIEVE — Access Log Analyzer")
     print("A small, offline tool for understanding web server traffic.")
     print("============================================================")
 
@@ -24,7 +24,9 @@ func logsieve_menu() do:
         print("[0] Exit")
         str choice = input("\nSelect: ")
 
-        if choice is "1" do:
+        if choice is "" do:
+            running = false
+        else if choice is "1" do:
             str path = str_trim(input("Log file path: "))
             if path is "" do:
                 print("No path supplied.")

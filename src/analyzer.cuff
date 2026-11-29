@@ -7,12 +7,15 @@ use DLC:filesystem
 use DLC:datetime
 use DLC:time
 
-func logsieve_increment(map counters, str key) do:
-    str overflow_key = "[other unique values]"
-    str actual_key = key
+func logsieve_bucket_key(map counters, str key) do:
     if !contains(counters, key) and length(counters) >= 20000 do:
-        actual_key = overflow_key
+        return "[other unique values]"
     end
+    return key
+end
+
+func logsieve_increment(map counters, str key) do:
+    str actual_key = logsieve_bucket_key(counters, key)
     if contains(counters, actual_key) do:
         counters[actual_key] = counters[actual_key] + 1
     else do:
@@ -23,19 +26,23 @@ end
 
 func logsieve_top_rows(map counters, number limit) do:
     map remaining = copy(counters)
+    list keys = list_sort(map_keys(remaining))
     list result = []
-    loop while length(result) < limit and length(remaining) > 0 do:
-        list keys = map_keys(remaining)
+    loop while length(result) < limit and length(keys) > 0 do:
         str best_key = keys[1]
         number best_value = remaining[best_key]
-        loop each str key in keys do:
+        number best_index = 1
+        loop repeat number i = 1 ~ length(keys) do:
+            str key = keys[i]
             if remaining[key] > best_value do:
                 best_key = key
                 best_value = remaining[key]
+                best_index = i
             end
         end
         result = result + [[best_key, best_value]]
         remove best_key from remaining
+        remove at best_index from keys
     end
     return result
 end
@@ -121,14 +128,14 @@ func logsieve_analyze_lines(list lines, str source) do:
                             report["slow_requests"] = report["slow_requests"] + 1
                         end
                         if record["path"] is not "-" do:
-                            str duration_path = record["path"]
+                            str duration_path = logsieve_bucket_key(report["path_duration_total"], record["path"])
                             if contains(report["path_duration_total"], duration_path) do:
                                 report["path_duration_total"][duration_path] = report["path_duration_total"][duration_path] + duration
                                 report["path_duration_count"][duration_path] = report["path_duration_count"][duration_path] + 1
                                 if duration > report["path_duration_max"][duration_path] do:
                                     report["path_duration_max"][duration_path] = duration
                                 end
-                            else if length(report["path_duration_total"]) < 20000 do:
+                            else do:
                                 report["path_duration_total"][duration_path] = duration
                                 report["path_duration_count"][duration_path] = 1
                                 report["path_duration_max"][duration_path] = duration

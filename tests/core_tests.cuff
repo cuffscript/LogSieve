@@ -115,11 +115,26 @@ check(overflow_key is "[other unique values]", "increment returns shared overflo
 map overflow_errors = {}
 logsieve_increment(overflow_errors, overflow_key)
 check(overflow_errors["[other unique values]"] is 1, "dependent error counter can reuse overflow key")
+check(logsieve_bucket_key(bounded, "not-yet-seen") is "[other unique values]", "high-cardinality duration metrics share overflow bucket")
+list duration_cap_lines = []
+loop repeat number duration_index = 1 ~ 20002 do:
+    add "{\"ip\":\"192.0.2.20\",\"method\":\"GET\",\"path\":\"/cap-" + to_str(duration_index) + "\",\"status\":200,\"latency_ms\":1}" to duration_cap_lines
+end
+map duration_cap_report = logsieve_analyze_lines(duration_cap_lines, "duration cardinality cap")
+check(duration_cap_report["duration_count"] is 20002, "all response-time samples count despite path cardinality cap")
+check(duration_cap_report["path_duration_count"]["[other unique values]"] is 2, "overflow endpoint latency samples are aggregated")
+check(duration_cap_report["path_duration_total"]["[other unique values]"] is 2, "overflow endpoint latency total is retained")
 
 check(length(logsieve_top_rows(report["paths"], 2)) is 2, "top N count limit")
+map tied_counts = {"zeta": 2, "beta": 3, "alpha": 2}
+list tied_rows = logsieve_top_rows(tied_counts, 3)
+check(tied_rows[1][1] is "beta", "top N ranks higher counts first")
+check(tied_rows[2][1] is "alpha" and tied_rows[3][1] is "zeta", "top N breaks ties alphabetically")
 check(logsieve_csv_safe("=2+2") is "'=2+2", "CSV formula prefix neutralized")
 check(logsieve_csv_safe("\tSUM(A1:A2)") is "'\tSUM(A1:A2)", "CSV tab prefix neutralized")
 check(logsieve_csv_safe("\r=1+1") is "'\r=1+1", "CSV carriage return prefix neutralized")
+str terminal_payload = "safe" + str_from_char_code(27) + "[31mred" + str_from_char_code(10) + "done" + str_from_char_code(8238)
+check(logsieve_terminal_safe(terminal_payload) is "safe [31mred done ", "terminal output strips control and bidi formatting characters")
 check(logsieve_top_rows(report["paths"], 1)[1][1] is "/products", "top path ordering")
 
 map empty_report = logsieve_analyze_lines([], "empty")
@@ -149,6 +164,35 @@ check(jsonl_report["duration_p99_ms"] is 2000, "response time p99 nearest rank")
 check(jsonl_report["slow_requests"] is 2, "one-second slow request count")
 check(jsonl_report["path_duration_count"]["/api/items"] is 3, "endpoint latency sample count")
 check(jsonl_report["path_duration_max"]["/slow"] is 2000, "endpoint maximum latency")
+
+str lowercase_method_line = "{\"ip\":\"192.0.2.10\",\"method\":\"get\",\"path\":\"/case-sensitive\",\"status\":200,\"http_version\":\"2.0\"}"
+map lowercase_method_record = logsieve_parse_json_line(lowercase_method_line, 105)
+check(lowercase_method_record["method"] is "get", "JSON HTTP methods preserve their case")
+check(lowercase_method_record["http_version"] is "2.0", "JSON HTTP version field is retained")
+check(lowercase_method_record["request_valid"] is true, "JSON HTTP version field is validated")
+
+str protocol_line = "{\"ip\":\"192.0.2.11\",\"method\":\"GET\",\"path\":\"/protocol\",\"status\":200,\"protocol\":\"HTTP/2.0\"}"
+map protocol_record = logsieve_parse_json_line(protocol_line, 106)
+check(protocol_record["http_version"] is "2.0", "JSON protocol field accepts HTTP-prefixed versions")
+
+str requestless_json_line = "{\"ip\":\"192.0.2.12\",\"method\":\"-\",\"path\":\"-\",\"status\":400}"
+map requestless_json_record = logsieve_parse_json_line(requestless_json_line, 107)
+check(requestless_json_record["request"] is "-", "JSON dash request is normalized as requestless")
+map requestless_json_report = logsieve_analyze_lines([requestless_json_line], "JSON requestless")
+check(requestless_json_report["requestless_lines"] is 1, "JSON requestless entry counted")
+
+str string_duration_line = "{\"ip\":\"192.0.2.13\",\"method\":\"GET\",\"path\":\"/string-duration\",\"status\":200,\"request_time\":\"-\",\"latency_ms\":\"12.5\"}"
+map string_duration_record = logsieve_parse_json_line(string_duration_line, 108)
+check(string_duration_record["duration_ms"] is 12.5, "string millisecond duration parsed after invalid preferred field")
+str upstream_duration_line = "{\"ip\":\"192.0.2.14\",\"method\":\"GET\",\"path\":\"/upstream-duration\",\"status\":200,\"upstream_response_time\":\"0.25\"}"
+map upstream_duration_record = logsieve_parse_json_line(upstream_duration_line, 109)
+check(upstream_duration_record["duration_ms"] is 250, "string upstream seconds converted to milliseconds")
+check(logsieve_json_number("not-a-number", 100) is empty, "invalid optional JSON metric safely ignored")
+
+str oversized_bytes_line = "{\"ip\":\"192.0.2.15\",\"method\":\"GET\",\"path\":\"/huge-bytes\",\"status\":200,\"bytes\":\"9999999999999999999\"}"
+check(logsieve_parse_json_line(oversized_bytes_line, 110) is empty, "oversized byte count rejected")
+str oversized_apache_bytes_line = "127.0.0.9 - - [21/Nov/2026:12:31:30 +0900] \"GET /huge HTTP/1.1\" 200 9999999999999999999 \"-\" \"test\""
+check(logsieve_parse_line(oversized_apache_bytes_line, 111) is empty, "oversized Apache byte count rejected")
 
 str iso_time_line = "{\"ip\":\"1.1.1.10\",\"method\":\"GET\",\"path\":\"/iso\",\"status\":200,\"bytes\":0,\"time\":\"2026-11-22T09:21:23.123+09:00\"}"
 map iso_time_record = logsieve_parse_line(iso_time_line, 101)
