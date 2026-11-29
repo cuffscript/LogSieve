@@ -1,0 +1,244 @@
+use DLC:list
+use DLC:map
+use DLC:math
+use DLC:convert
+use DLC:string
+use DLC:filesystem
+use DLC:datetime
+use DLC:time
+
+func logsieve_increment(map counters, str key) do:
+    str overflow_key = "[other unique values]"
+    str actual_key = key
+    if !contains(counters, key) and length(counters) >= 20000 do:
+        actual_key = overflow_key
+    end
+    if contains(counters, actual_key) do:
+        counters[actual_key] = counters[actual_key] + 1
+    else do:
+        counters[actual_key] = 1
+    end
+    return actual_key
+end
+
+func logsieve_top_rows(map counters, number limit) do:
+    map remaining = copy(counters)
+    list result = []
+    loop while length(result) < limit and length(remaining) > 0 do:
+        list keys = map_keys(remaining)
+        str best_key = keys[1]
+        number best_value = remaining[best_key]
+        loop each str key in keys do:
+            if remaining[key] > best_value do:
+                best_key = key
+                best_value = remaining[key]
+            end
+        end
+        result = result + [[best_key, best_value]]
+        remove best_key from remaining
+    end
+    return result
+end
+
+func logsieve_new_report(str source) do:
+    return {
+        "source": source,
+        "generated_at": datetime_format(time_now(), "YYYY-MM-DD HH:mm:ss", datetime_offset()),
+        "total_lines": 0,
+        "blank_lines": 0,
+        "parsed_lines": 0,
+        "malformed_lines": 0,
+        "invalid_requests": 0,
+        "bytes_total": 0,
+        "bytes_recorded_requests": 0,
+        "bytes_missing_requests": 0,
+        "status_groups": {"1xx": 0, "2xx": 0, "3xx": 0, "4xx": 0, "5xx": 0, "other": 0},
+        "formats": {"combined": 0, "common": 0, "json": 0},
+        "durations_ms": [],
+        "duration_count": 0,
+        "duration_total_ms": 0,
+        "duration_min_ms": empty,
+        "duration_max_ms": empty,
+        "slow_requests": 0,
+        "path_duration_total": {},
+        "path_duration_count": {},
+        "path_duration_max": {},
+        "methods": {},
+        "statuses": {},
+        "paths": {},
+        "error_paths": {},
+        "server_error_paths": {},
+        "clients": {},
+        "client_failures": {},
+        "client_server_errors": {},
+        "hours": {},
+        "requestless_lines": 0,
+        "failures": [],
+        "malformed_samples": []
+    }
+end
+
+func logsieve_analyze_lines(list lines, str source) do:
+    map report = logsieve_new_report(source)
+    if length(lines) > 0 do:
+        loop repeat number i = 1 ~ length(lines) do:
+            str line = lines[i]
+            if str_trim(line) is "" do:
+                report["blank_lines"] = report["blank_lines"] + 1
+            else do:
+                report["total_lines"] = report["total_lines"] + 1
+                any record = logsieve_parse_line(line, i)
+                if record is empty do:
+                    report["malformed_lines"] = report["malformed_lines"] + 1
+                    if length(report["malformed_samples"]) < 20 do:
+                        str preview = line
+                        if length(preview) > 180 do:
+                            preview = preview[1~180] + "..."
+                        end
+                        report["malformed_samples"] = report["malformed_samples"] + [{"line": i, "text": preview}]
+                    end
+                else do:
+                    report["parsed_lines"] = report["parsed_lines"] + 1
+                    if record["bytes_present"] do:
+                        report["bytes_total"] = report["bytes_total"] + record["bytes"]
+                        report["bytes_recorded_requests"] = report["bytes_recorded_requests"] + 1
+                    else do:
+                        report["bytes_missing_requests"] = report["bytes_missing_requests"] + 1
+                    end
+                    report["formats"][record["format"]] = report["formats"][record["format"]] + 1
+                    if record["duration_ms"] is not empty do:
+                        number duration = record["duration_ms"]
+                        report["durations_ms"] = report["durations_ms"] + [duration]
+                        report["duration_count"] = report["duration_count"] + 1
+                        report["duration_total_ms"] = report["duration_total_ms"] + duration
+                        if report["duration_min_ms"] is empty or duration < report["duration_min_ms"] do:
+                            report["duration_min_ms"] = duration
+                        end
+                        if report["duration_max_ms"] is empty or duration > report["duration_max_ms"] do:
+                            report["duration_max_ms"] = duration
+                        end
+                        if duration >= 1000 do:
+                            report["slow_requests"] = report["slow_requests"] + 1
+                        end
+                        if record["path"] is not "-" do:
+                            str duration_path = record["path"]
+                            if contains(report["path_duration_total"], duration_path) do:
+                                report["path_duration_total"][duration_path] = report["path_duration_total"][duration_path] + duration
+                                report["path_duration_count"][duration_path] = report["path_duration_count"][duration_path] + 1
+                                if duration > report["path_duration_max"][duration_path] do:
+                                    report["path_duration_max"][duration_path] = duration
+                                end
+                            else if length(report["path_duration_total"]) < 20000 do:
+                                report["path_duration_total"][duration_path] = duration
+                                report["path_duration_count"][duration_path] = 1
+                                report["path_duration_max"][duration_path] = duration
+                            end
+                        end
+                    end
+                    logsieve_increment(report["statuses"], to_str(record["status"]))
+                    str path_key = "-"
+                    if record["path"] is not "-" do:
+                        path_key = logsieve_increment(report["paths"], record["path"])
+                    end
+                    str client_key = logsieve_increment(report["clients"], record["ip"])
+                    if record["request"] is "-" do:
+                        report["requestless_lines"] = report["requestless_lines"] + 1
+                    else do:
+                        logsieve_increment(report["methods"], record["method"])
+                    end
+                    if record["hour"] is not "unknown" do:
+                        logsieve_increment(report["hours"], record["hour"])
+                    end
+                    if !record["request_valid"] do:
+                        report["invalid_requests"] = report["invalid_requests"] + 1
+                    end
+    
+                    number status = record["status"]
+                    if status >= 100 and status < 200 do:
+                        report["status_groups"]["1xx"] = report["status_groups"]["1xx"] + 1
+                    else if status >= 200 and status < 300 do:
+                        report["status_groups"]["2xx"] = report["status_groups"]["2xx"] + 1
+                    else if status >= 300 and status < 400 do:
+                        report["status_groups"]["3xx"] = report["status_groups"]["3xx"] + 1
+                    else if status >= 400 and status < 500 do:
+                        report["status_groups"]["4xx"] = report["status_groups"]["4xx"] + 1
+                    else if status >= 500 and status < 600 do:
+                        report["status_groups"]["5xx"] = report["status_groups"]["5xx"] + 1
+                    else do:
+                        report["status_groups"]["other"] = report["status_groups"]["other"] + 1
+                    end
+    
+                    if status >= 400 do:
+                        logsieve_increment(report["client_failures"], client_key)
+                        if path_key is not "-" do:
+                            logsieve_increment(report["error_paths"], path_key)
+                            if status >= 500 do:
+                                logsieve_increment(report["server_error_paths"], path_key)
+                            end
+                        end
+                        if status >= 500 do:
+                            logsieve_increment(report["client_server_errors"], client_key)
+                        end
+                        if length(report["failures"]) < 100 do:
+                            report["failures"] = report["failures"] + [record]
+                        end
+                    end
+                end
+            end
+        end
+    
+    end
+    report["duration_avg_ms"] = 0
+    report["duration_p50_ms"] = empty
+    report["duration_p95_ms"] = empty
+    report["duration_p99_ms"] = empty
+    if report["duration_count"] > 0 do:
+        report["duration_avg_ms"] = math_round(report["duration_total_ms"] / report["duration_count"], 2)
+        list sorted_durations = list_sort(report["durations_ms"])
+        number count = length(sorted_durations)
+        number p50_index = math_ceil(count * 0.50)
+        number p95_index = math_ceil(count * 0.95)
+        number p99_index = math_ceil(count * 0.99)
+        report["duration_p50_ms"] = sorted_durations[p50_index]
+        report["duration_p95_ms"] = sorted_durations[p95_index]
+        report["duration_p99_ms"] = sorted_durations[p99_index]
+    end
+    number processed = report["total_lines"]
+    if processed > 0 do:
+        report["parse_rate"] = math_round(report["parsed_lines"] / processed * 100, 2)
+    else do:
+        report["parse_rate"] = 0
+    end
+    report["failure_count"] = report["status_groups"]["4xx"] + report["status_groups"]["5xx"]
+    report["server_error_rate"] = 0
+    if report["parsed_lines"] > 0 do:
+        report["server_error_rate"] = math_round(report["status_groups"]["5xx"] / report["parsed_lines"] * 100, 2)
+    end
+    return report
+end
+
+func logsieve_analyze_file(str path) do:
+    if !file_exist(path) do:
+        return {"ok": false, "message": "File does not exist or is not readable."}
+    end
+
+    any size = file_size(path)
+    if size is empty do:
+        return {"ok": false, "message": "Could not determine file size."}
+    end
+    if size > 33554432 do:
+        return {"ok": false, "message": "Input is larger than 32 MiB. Split or rotate the log first."}
+    end
+
+    any lines = file_readlines(path)
+    if type_of(lines) is not "list" do:
+        return {"ok": false, "message": "Could not read the log file."}
+    end
+    if length(lines) > 200000 do:
+        return {"ok": false, "message": "Input has more than 200,000 lines. Split the log first."}
+    end
+
+    map report = logsieve_analyze_lines(lines, path)
+    report["ok"] = true
+    return report
+end

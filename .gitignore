@@ -1,0 +1,11 @@
+reports/*.csv
+reports/report.json
+
+input/*.log
+input/*.txt
+
+.DS_Store
+Thumbs.db
+
+cuffc
+cuffc.exe

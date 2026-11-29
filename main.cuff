@@ -1,0 +1,92 @@
+use parser from ./src
+use analyzer from ./src
+use reports from ./src
+use DLC:filesystem
+use DLC:string
+use DLC:convert
+
+func logsieve_menu() do:
+    any current = empty
+    boolean running = true
+
+    print("============================================================")
+    print("LOGSIEVE 1.3.0 — Access Log Analyzer")
+    print("A small, offline tool for understanding web server traffic.")
+    print("============================================================")
+
+    loop while running do:
+        print("\n[1] Analyze an access log")
+        print("[2] View analysis summary")
+        print("[3] View HTTP failures")
+        print("[4] View malformed lines")
+        print("[5] Export reports (CSV + JSON)")
+        print("[6] View response-time statistics")
+        print("[0] Exit")
+        str choice = input("\nSelect: ")
+
+        if choice is "1" do:
+            str path = str_trim(input("Log file path: "))
+            if path is "" do:
+                print("No path supplied.")
+            else do:
+                print("Analyzing " + path + " ...")
+                map result = logsieve_analyze_file(path) or_else as Error err do:
+                    result = {"ok": false, "message": "The path was rejected or could not be accessed: " + err.message}
+                end
+                if result["ok"] do:
+                    current = result
+                    print("Analysis completed.")
+                    logsieve_print_summary(result)
+                else do:
+                    print("Could not analyze file: " + result["message"])
+                end
+            end
+        else if choice is "2" do:
+            if current is empty do:
+                print("No analysis is loaded. Choose option 1 first.")
+            else do:
+                logsieve_print_summary(current)
+            end
+        else if choice is "3" do:
+            if current is empty do:
+                print("No analysis is loaded. Choose option 1 first.")
+            else do:
+                logsieve_print_failures(current)
+            end
+        else if choice is "4" do:
+            if current is empty do:
+                print("No analysis is loaded. Choose option 1 first.")
+            else do:
+                logsieve_print_malformed(current)
+            end
+        else if choice is "5" do:
+            if current is empty do:
+                print("No analysis is loaded. Choose option 1 first.")
+            else do:
+                if logsieve_export(current) do:
+                    print("Reports written to ./reports/")
+                    print("  summary.csv, statuses.csv, methods.csv, top-paths.csv")
+                    print("  error-paths.csv, server-error-paths.csv, path-health.csv")
+                    print("  clients.csv, client-errors.csv, client-server-errors.csv")
+                    print("  failures.csv, malformed.csv, response-times.csv, endpoint-latency.csv, report.json")
+                else do:
+                    print("One or more report files could not be written.")
+                end
+            end
+        else if choice is "6" do:
+            if current is empty do:
+                print("No analysis is loaded. Choose option 1 first.")
+            else do:
+                logsieve_print_latency(current)
+            end
+        else if choice is "0" do:
+            running = false
+        else do:
+            print("Unknown selection. Choose 0 to 6.")
+        end
+    end
+
+    print("\nLogSieve closed.")
+end
+
+logsieve_menu()

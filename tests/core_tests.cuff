@@ -1,0 +1,233 @@
+use parser from ../src
+use analyzer from ../src
+use reports from ../src
+use DLC:filesystem
+use DLC:json
+
+number passed = 0
+number failed = 0
+
+func check(boolean condition, str name) do:
+    global passed
+    global failed
+    if condition do:
+        passed = passed + 1
+    else do:
+        failed = failed + 1
+        print("FAIL: " + name)
+    end
+end
+
+list lines = file_readlines("tests/fixtures/access.log")
+check(length(lines) is 11, "fixture line count")
+
+map report = logsieve_analyze_lines(lines, "fixture")
+check(report["total_lines"] is 11, "non-empty line count")
+check(report["parsed_lines"] is 10, "parsed line count")
+check(report["malformed_lines"] is 1, "malformed line count")
+check(report["parse_rate"] is 90.91, "parse percentage")
+check(report["bytes_total"] is 5969, "total transferred bytes")
+check(report["bytes_recorded_requests"] is 9, "records with byte counts tracked")
+check(report["bytes_missing_requests"] is 1, "missing byte count tracked separately")
+check(report["failure_count"] is 4, "4xx and 5xx failures")
+check(report["server_error_rate"] is 10, "5xx percentage")
+check(report["formats"]["combined"] is 10, "combined format count")
+check(report["formats"]["common"] is 0, "no common format in combined fixture")
+check(report["requestless_lines"] is 1, "requestless entry count")
+check(report["status_groups"]["2xx"] is 5, "2xx count")
+check(report["status_groups"]["3xx"] is 1, "3xx count")
+check(report["status_groups"]["4xx"] is 3, "4xx count")
+check(report["status_groups"]["5xx"] is 1, "5xx count")
+check(report["methods"]["GET"] is 6, "GET count")
+check(report["methods"]["POST"] is 1, "POST count")
+check(report["methods"]["HEAD"] is 1, "HEAD count")
+check(report["paths"]["/products"] is 3, "query string removed from path grouping")
+check(report["error_paths"]["/api/orders"] is 1, "error endpoint count")
+check(report["server_error_paths"]["/api/orders"] is 1, "server error endpoint count")
+check(report["error_paths"]["/missing"] is 1, "path failure denominator data")
+check(report["client_failures"]["127.0.0.4"] is 1, "client failure count")
+check(report["client_server_errors"]["127.0.0.4"] is 1, "client server error count")
+check(!contains(report["error_paths"], "-"), "missing request excluded from error endpoint counts")
+check(report["clients"]["127.0.0.2"] is 3, "client count")
+check(report["hours"]["10"] is 4, "hour bucket 10")
+check(report["hours"]["11"] is 5, "hour bucket 11")
+check(report["hours"]["12"] is 1, "hour bucket 12")
+check(length(report["failures"]) is 4, "failure sample retained")
+check(length(report["malformed_samples"]) is 1, "malformed sample retained")
+
+map first = logsieve_parse_line(lines[2], 2)
+check(first["method"] is "GET", "request method parser")
+check(first["path"] is "/products", "request path parser")
+check(first["target"] is "/products?id=12", "raw target retained")
+
+map dash = logsieve_parse_line(lines[11], 11)
+check(dash["method"] is "-", "dash request accepted")
+check(dash["bytes"] is 0, "zero byte field")
+check(dash["bytes_present"] is true, "explicit zero byte count is recorded")
+str custom_method_line = "127.0.0.8 - - [21/Nov/2026:12:30:00 +0900] \"M-SEARCH /discover HTTP/1.1\" 200 20 \"-\" \"test\""
+map custom_method = logsieve_parse_line(custom_method_line, 12)
+check(custom_method["request_valid"] is true, "extension HTTP method token is accepted")
+check(custom_method["method"] is "M-SEARCH", "extension HTTP method is retained")
+check(custom_method["http_version"] is "1.1", "HTTP version is captured")
+check(custom_method["path"] is "/discover", "extension method path is grouped")
+map custom_report = logsieve_analyze_lines([custom_method_line], "custom")
+check(custom_report["parsed_lines"] is 1, "access record with unusual request remains parsed")
+check(custom_report["invalid_requests"] is 0, "extension request is not counted as invalid")
+check(custom_report["paths"]["/discover"] is 1, "extension method contributes to endpoint ranking")
+str bad_method_line = "127.0.0.9 - - [21/Nov/2026:12:31:00 +0900] \"BAD METHOD /x HTTP/1.1\" 200 20 \"-\" \"test\""
+map bad_method = logsieve_parse_line(bad_method_line, 13)
+check(bad_method["request_valid"] is false, "method containing spaces is rejected")
+str bad_token_line = "127.0.0.9 - - [21/Nov/2026:12:31:30 +0900] \"BAD@METHOD /x HTTP/1.1\" 200 20 \"-\" \"test\""
+check(logsieve_parse_line(bad_token_line, 14)["request_valid"] is false, "invalid HTTP token character rejected")
+str bad_version_line = "127.0.0.9 - - [21/Nov/2026:12:31:40 +0900] \"GET /x HTTP/2\" 200 20 \"-\" \"test\""
+check(logsieve_parse_line(bad_version_line, 15)["request_valid"] is false, "malformed HTTP version rejected")
+str bad_target_line = "127.0.0.9 - - [21/Nov/2026:12:31:50 +0900] \"GET /some path HTTP/1.1\" 200 20 \"-\" \"test\""
+check(logsieve_parse_line(bad_target_line, 16)["request_valid"] is false, "request target containing spaces rejected")
+str invalid_status_line = "127.0.0.9 - - [21/Nov/2026:12:32:00 +0900] \"GET /bad HTTP/1.1\" 600 20 \"-\" \"test\""
+check(logsieve_parse_line(invalid_status_line, 14) is empty, "status outside HTTP range rejected")
+list common_lines = file_readlines("tests/fixtures/common.log")
+map common_report = logsieve_analyze_lines(common_lines, "common fixture")
+check(common_report["parsed_lines"] is 4, "Common Log Format parsed")
+check(common_report["formats"]["common"] is 4, "Common Log Format auto-detected")
+check(common_report["formats"]["combined"] is 0, "Common fixture not misclassified")
+check(common_report["methods"]["POST"] is 1, "Common format request parsed")
+check(common_report["paths"]["/legacy"] is 3, "Common format query stripped for grouping")
+check(common_report["error_paths"]["/legacy"] is 2, "Common format endpoint failures counted")
+check(common_report["server_error_paths"]["/legacy"] is 1, "Common format endpoint 5xx counted")
+check(common_report["client_failures"]["127.0.0.10"] is 1, "Common format client errors counted")
+map common_first = logsieve_parse_line(common_lines[1], 1)
+check(common_first["agent"] is "-", "Common format supplies neutral user-agent")
+check(common_first["referer"] is "-", "Common format supplies neutral referer")
+check(common_first["format"] is "common", "Common format label retained")
+map mixed_report = logsieve_analyze_lines([lines[1], common_lines[1]], "mixed formats")
+check(mixed_report["parsed_lines"] is 2, "mixed format input parsed")
+check(mixed_report["formats"]["combined"] is 1, "mixed input counts Combined format")
+check(mixed_report["formats"]["common"] is 1, "mixed input counts Common format")
+
+map bounded = {}
+loop repeat number key_number = 1 ~ 20005 do:
+    logsieve_increment(bounded, "key" + to_str(key_number))
+end
+check(length(bounded) is 20001, "aggregation cardinality is capped")
+check(bounded["[other unique values]"] is 5, "overflow values are counted")
+str overflow_key = logsieve_increment(bounded, "another-overflow")
+check(overflow_key is "[other unique values]", "increment returns shared overflow key")
+map overflow_errors = {}
+logsieve_increment(overflow_errors, overflow_key)
+check(overflow_errors["[other unique values]"] is 1, "dependent error counter can reuse overflow key")
+
+check(length(logsieve_top_rows(report["paths"], 2)) is 2, "top N count limit")
+check(logsieve_csv_safe("=2+2") is "'=2+2", "CSV formula prefix neutralized")
+check(logsieve_csv_safe("\tSUM(A1:A2)") is "'\tSUM(A1:A2)", "CSV tab prefix neutralized")
+check(logsieve_csv_safe("\r=1+1") is "'\r=1+1", "CSV carriage return prefix neutralized")
+check(logsieve_top_rows(report["paths"], 1)[1][1] is "/products", "top path ordering")
+
+map empty_report = logsieve_analyze_lines([], "empty")
+check(empty_report["total_lines"] is 0, "empty input total")
+check(empty_report["parse_rate"] is 0, "empty input parse rate")
+check(empty_report["failure_count"] is 0, "empty input failure count")
+check(empty_report["paths"] is {}, "empty input paths map")
+map blank_report = logsieve_analyze_lines(["", "   "], "blank")
+check(blank_report["blank_lines"] is 2, "blank line accounting")
+check(blank_report["total_lines"] is 0, "blank lines excluded from parse denominator")
+map missing_file = logsieve_analyze_file("tests/fixtures/missing.log")
+check(missing_file["ok"] is false, "missing file handled without fatal error")
+list jsonl_lines = file_readlines("tests/fixtures/jsonl.log")
+map jsonl_report = logsieve_analyze_lines(jsonl_lines, "JSONL fixture")
+check(jsonl_report["parsed_lines"] is 4, "JSON Lines fixture valid records parsed")
+check(jsonl_report["malformed_lines"] is 1, "invalid JSON line counted malformed")
+check(jsonl_report["formats"]["json"] is 4, "JSON Lines format count")
+check(jsonl_report["paths"]["/api/items"] is 3, "JSON request query stripped")
+check(jsonl_report["failure_count"] is 1, "JSON status code failure counted")
+check(jsonl_report["duration_count"] is 4, "response time samples collected")
+check(jsonl_report["duration_avg_ms"] is 968.75, "response time average")
+check(jsonl_report["duration_min_ms"] is 125, "response time minimum")
+check(jsonl_report["duration_max_ms"] is 2000, "response time maximum")
+check(jsonl_report["duration_p50_ms"] is 250, "response time p50 nearest rank")
+check(jsonl_report["duration_p95_ms"] is 2000, "response time p95 nearest rank")
+check(jsonl_report["duration_p99_ms"] is 2000, "response time p99 nearest rank")
+check(jsonl_report["slow_requests"] is 2, "one-second slow request count")
+check(jsonl_report["path_duration_count"]["/api/items"] is 3, "endpoint latency sample count")
+check(jsonl_report["path_duration_max"]["/slow"] is 2000, "endpoint maximum latency")
+
+str iso_time_line = "{\"ip\":\"1.1.1.10\",\"method\":\"GET\",\"path\":\"/iso\",\"status\":200,\"bytes\":0,\"time\":\"2026-11-22T09:21:23.123+09:00\"}"
+map iso_time_record = logsieve_parse_line(iso_time_line, 101)
+check(iso_time_record["hour"] is "09", "ISO 8601 timestamp with offset yields written local hour")
+check(iso_time_record["timestamp"] is "2026-11-22T09:21:23.123+09:00", "time alias retained")
+map iso_time_report = logsieve_analyze_lines([iso_time_line], "ISO timestamp")
+check(iso_time_report["hours"]["09"] is 1, "ISO 8601 time contributes to hourly totals")
+check(iso_time_report["formats"]["json"] is 1, "JSON Lines format counted")
+check(iso_time_report["bytes_recorded_requests"] is 1, "explicit zero bytes count as available")
+check(iso_time_report["bytes_total"] is 0, "explicit zero bytes total remains zero")
+
+str iso_utc_line = "{\"ip\":\"1.1.1.11\",\"method\":\"GET\",\"path\":\"/utc\",\"status\":200,\"@timestamp\":\"2026-11-22T00:05:00Z\"}"
+map iso_utc_record = logsieve_parse_line(iso_utc_line, 102)
+check(iso_utc_record["hour"] is "00", "ISO 8601 UTC timestamp with Z parsed")
+check(iso_utc_record["bytes_present"] is false, "omitted byte field marked unavailable")
+map missing_bytes_report = logsieve_analyze_lines([iso_utc_line], "missing byte count")
+check(missing_bytes_report["bytes_recorded_requests"] is 0, "missing byte count not counted as recorded")
+check(missing_bytes_report["bytes_missing_requests"] is 1, "missing byte count increments unavailable counter")
+
+str iso_space_line = "{\"ip\":\"1.1.1.12\",\"method\":\"GET\",\"path\":\"/space\",\"status\":200,\"timestamp\":\"2026-11-22 17:45:00\"}"
+check(logsieve_parse_line(iso_space_line, 103)["hour"] is "17", "ISO-like timestamp with space separator parsed")
+str invalid_time_line = "{\"ip\":\"1.1.1.14\",\"method\":\"GET\",\"path\":\"/bad-time\",\"status\":200,\"time\":\"not-a-timestamp-value\"}"
+check(logsieve_parse_line(invalid_time_line, 104)["hour"] is "unknown", "invalid optional timestamp does not reject request")
+
+str epoch_line = "{\"ip\":\"1.1.1.13\",\"method\":\"GET\",\"path\":\"/epoch\",\"status\":200,\"time\":1795306883}"
+check(logsieve_parse_line(epoch_line, 104)["hour"] is "00", "numeric epoch timestamp uses UTC hour")
+
+check(logsieve_parse_json_line("{\"ip\":\"1.1.1.1\",\"method\":\"GET\",\"path\":\"/x\",\"status\":200.5}", 99) is empty, "fractional JSON status rejected")
+check(logsieve_parse_json_line("{\"ip\":\"1.1.1.1\",\"method\":\"GET\",\"path\":\"/x\",\"status\":200,\"bytes\":1.5}", 100) is empty, "fractional JSON byte count rejected")
+check(logsieve_export(jsonl_report), "JSON Lines report export")
+check(file_exist("reports/response-times.csv"), "response time CSV exists")
+check(file_exist("reports/endpoint-latency.csv"), "endpoint latency CSV exists")
+list endpoint_latency_lines = file_readlines("reports/endpoint-latency.csv")
+check(endpoint_latency_lines[2] is "/api/items,3,625,1500", "endpoint average and max latency exported")
+list response_time_lines = file_readlines("reports/response-times.csv")
+check(response_time_lines[6] is "p50,250,ms", "response time percentile exported")
+
+check(logsieve_export(report), "export report files")
+list summary_export_lines = file_readlines("reports/summary.csv")
+check(summary_export_lines[15] is "bytes_recorded_requests,9", "summary CSV exports recorded byte count")
+check(summary_export_lines[16] is "bytes_missing_requests,1", "summary CSV exports unavailable byte count")
+check(file_exist("reports/report.json"), "JSON report exists")
+check(file_exist("reports/failures.csv"), "failure CSV exists")
+list failure_export_lines = file_readlines("reports/failures.csv")
+check(failure_export_lines[1] is "line,format,timestamp,ip,method,http_version,target,status,bytes,bytes_available,user_agent", "failure CSV includes byte availability column")
+check(file_exist("reports/error-paths.csv"), "error endpoint CSV exists")
+check(file_exist("reports/server-error-paths.csv"), "server-error endpoint CSV exists")
+check(file_exist("reports/path-health.csv"), "path health CSV exists")
+check(file_exist("reports/client-errors.csv"), "client error CSV exists")
+check(file_exist("reports/client-server-errors.csv"), "client server error CSV exists")
+map json_export = from_json(file_read("reports/report.json"))
+check(json_export["parsed_lines"] is 10, "JSON export round trip")
+check(json_export["formats"]["combined"] is 10, "JSON format counts round trip")
+check(json_export["bytes_recorded_requests"] is 9, "JSON export recorded bytes round trip")
+check(json_export["bytes_missing_requests"] is 1, "JSON export missing bytes round trip")
+check(json_export["client_server_errors"]["127.0.0.4"] is 1, "JSON client errors round trip")
+list top_export_lines = file_readlines("reports/top-paths.csv")
+check(top_export_lines[2] is "/products,3", "top-path CSV sorted by descending count")
+list health_export_lines = file_readlines("reports/path-health.csv")
+check(health_export_lines[3] is "/api/orders,2,1,50,1,50", "path-health CSV includes failure and server-error rates")
+check(logsieve_export(empty_report), "empty report export does not fail")
+
+file_remove("reports/summary.csv")
+file_remove("reports/statuses.csv")
+file_remove("reports/methods.csv")
+file_remove("reports/top-paths.csv")
+file_remove("reports/clients.csv")
+file_remove("reports/error-paths.csv")
+file_remove("reports/server-error-paths.csv")
+file_remove("reports/path-health.csv")
+file_remove("reports/client-errors.csv")
+file_remove("reports/client-server-errors.csv")
+file_remove("reports/failures.csv")
+file_remove("reports/malformed.csv")
+file_remove("reports/response-times.csv")
+file_remove("reports/endpoint-latency.csv")
+file_remove("reports/report.json")
+
+print("Core tests: " + to_str(passed) + " passed, " + to_str(failed) + " failed.")
+if failed > 0 do:
+    fail "Core test failures"
+end

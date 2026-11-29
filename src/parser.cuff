@@ -1,0 +1,320 @@
+use DLC:string
+use DLC:math
+use DLC:json
+use DLC:map
+use DLC:convert
+use DLC:datetime
+
+pattern LOGSIEVE_ACCESS_PATTERN = p"[start]<ip:[any]+> <ident:[any]+> <user:[any]+> \[<stamp:[any]+>\] \"<request:[any]+>\" <status:[num]3> <bytes:[any]+> \"<referer:[any]*>\" \"<agent:[any]*>\"[end]"
+pattern LOGSIEVE_COMMON_PATTERN = p"[start]<ip:[any]+> <ident:[any]+> <user:[any]+> \[<stamp:[any]+>\] \"<request:[any]+>\" <status:[num]3> <bytes:[any]+>[end]"
+pattern LOGSIEVE_REQUEST_PATTERN = p"[start]<method:[any]+> <target:[any]+> HTTP/<version:[any]+>[end]"
+pattern LOGSIEVE_VERSION_PATTERN = p"[start][num]\.[num][end]"
+pattern LOGSIEVE_HOUR_PATTERN = p":<hour:[num]2>:[num]2:[num]2"
+
+func logsieve_method_token_valid(str method) do:
+    str allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~"
+    if method is "" do:
+        return false
+    end
+    loop repeat number i = 1 ~ length(method) do:
+        if index_of(allowed, method[i]) is empty do:
+            return false
+        end
+    end
+    return true
+end
+
+func logsieve_parse_request(str request) do:
+    global LOGSIEVE_REQUEST_PATTERN
+    global LOGSIEVE_VERSION_PATTERN
+    if request is "-" do:
+        return {"method": "-", "target": "-", "version": "-", "valid": true}
+    end
+
+    any parts = match(request, LOGSIEVE_REQUEST_PATTERN)
+    if parts is empty do:
+        return {"method": "OTHER", "target": request, "version": "-", "valid": false}
+    end
+    if !logsieve_method_token_valid(parts["method"]) do:
+        return {"method": "OTHER", "target": request, "version": "-", "valid": false}
+    end
+    if parts["target"] is "" or index_of(parts["target"], " ") is not empty or index_of(parts["target"], "\t") is not empty or index_of(parts["target"], "\r") is not empty do:
+        return {"method": "OTHER", "target": request, "version": "-", "valid": false}
+    end
+    if match(parts["version"], LOGSIEVE_VERSION_PATTERN) is empty do:
+        return {"method": "OTHER", "target": request, "version": "-", "valid": false}
+    end
+
+    return {
+        "method": parts["method"],
+        "target": parts["target"],
+        "version": parts["version"],
+        "valid": true
+    }
+end
+
+func logsieve_clean_target(str target) do:
+    if target is "-" do:
+        return "-"
+    end
+
+    any query_pos = index_of(target, "?")
+    any fragment_pos = index_of(target, "#")
+
+    if query_pos is not empty and fragment_pos is not empty do:
+        number cut = math_min(query_pos, fragment_pos)
+        if cut > 1 do:
+            return target[1~cut - 1]
+        end
+        return "/"
+    end
+
+    if query_pos is not empty do:
+        if query_pos > 1 do:
+            return target[1~query_pos - 1]
+        end
+        return "/"
+    end
+
+    if fragment_pos is not empty do:
+        if fragment_pos > 1 do:
+            return target[1~fragment_pos - 1]
+        end
+        return "/"
+    end
+
+    return target
+end
+
+func logsieve_parse_line(str line, number line_number) do:
+    global LOGSIEVE_ACCESS_PATTERN
+    global LOGSIEVE_COMMON_PATTERN
+    global LOGSIEVE_HOUR_PATTERN
+    str trimmed_line = str_trim(line)
+    if str_starts_with(trimmed_line, "{") do:
+        return logsieve_parse_json_line(trimmed_line, line_number)
+    end
+    any parsed = match(line, LOGSIEVE_ACCESS_PATTERN)
+    str format_name = "combined"
+    if parsed is empty do:
+        parsed = match(line, LOGSIEVE_COMMON_PATTERN)
+        format_name = "common"
+    end
+    if parsed is empty do:
+        return empty
+    end
+
+    str referer = "-"
+    str agent = "-"
+    if format_name is "combined" do:
+        referer = parsed["referer"]
+        agent = parsed["agent"]
+    end
+
+    map request = logsieve_parse_request(parsed["request"])
+    number bytes = 0
+    boolean bytes_present = parsed["bytes"] is not "-"
+    if bytes_present do:
+        if parsed["bytes"] matches p"[num]+" do:
+            bytes = to_number(parsed["bytes"])
+        else do:
+            return empty
+        end
+    end
+
+    number status = to_number(parsed["status"])
+    if status < 100 or status > 599 do:
+        return empty
+    end
+    str target = request["target"]
+    str path = "-"
+    if request["valid"] do:
+        path = logsieve_clean_target(target)
+    end
+    any hour_result = match(parsed["stamp"], LOGSIEVE_HOUR_PATTERN)
+    str hour = "unknown"
+    if hour_result is not empty do:
+        hour = hour_result["hour"]
+    end
+
+    return {
+        "line": line_number,
+        "format": format_name,
+        "ip": parsed["ip"],
+        "identity": parsed["ident"],
+        "user": parsed["user"],
+        "timestamp": parsed["stamp"],
+        "hour": hour,
+        "request": parsed["request"],
+        "method": request["method"],
+        "http_version": request["version"],
+        "target": target,
+        "path": path,
+        "request_valid": request["valid"],
+        "status": status,
+        "bytes": bytes,
+        "bytes_present": bytes_present,
+        "referer": referer,
+        "agent": agent,
+        "duration_ms": empty,
+        "duration_unit": "ms"
+    }
+end
+
+
+func logsieve_json_value(map data, str key, any fallback) do:
+    if contains(data, key) do:
+        return data[key]
+    end
+    return fallback
+end
+
+func logsieve_timestamp_hour(any value) do:
+    global LOGSIEVE_HOUR_PATTERN
+    if type_of(value) is "number" do:
+        if value < -62135596800 or value > 253402300799 do:
+            return "unknown"
+        end
+        map parts = datetime_parts(value, 0)
+        number numeric_hour = parts["hour"]
+        if numeric_hour < 10 do:
+            return "0" + to_str(numeric_hour)
+        end
+        return to_str(numeric_hour)
+    end
+    if type_of(value) is not "str" do:
+        return "unknown"
+    end
+
+    str timestamp = value
+    if length(timestamp) < 19 do:
+        return "unknown"
+    end
+    any apache_hour = match(timestamp, LOGSIEVE_HOUR_PATTERN)
+    if apache_hour is not empty do:
+        return apache_hour["hour"]
+    end
+
+    any parsed_time = datetime_parse(timestamp, "YYYY-MM-DD[T]HH:mm:ss.SSSZ")
+    if parsed_time is empty do:
+        parsed_time = datetime_parse(timestamp, "YYYY-MM-DD[T]HH:mm:ssZ")
+    end
+    if parsed_time is empty do:
+        parsed_time = datetime_parse(timestamp, "YYYY-MM-DD[T]HH:mm:ss.SSS")
+    end
+    if parsed_time is empty do:
+        parsed_time = datetime_parse(timestamp, "YYYY-MM-DD[T]HH:mm:ss")
+    end
+    if parsed_time is empty do:
+        parsed_time = datetime_parse(timestamp, "YYYY-MM-DD HH:mm:ss.SSSZ")
+    end
+    if parsed_time is empty do:
+        parsed_time = datetime_parse(timestamp, "YYYY-MM-DD HH:mm:ssZ")
+    end
+    if parsed_time is empty do:
+        parsed_time = datetime_parse(timestamp, "YYYY-MM-DD HH:mm:ss.SSS")
+    end
+    if parsed_time is empty do:
+        parsed_time = datetime_parse(timestamp, "YYYY-MM-DD HH:mm:ss")
+    end
+    if parsed_time is not empty do:
+        return timestamp[12~13]
+    end
+    return "unknown"
+end
+
+func logsieve_parse_json_line(str line, number line_number) do:
+    global LOGSIEVE_HOUR_PATTERN
+    any data = from_json(line) or_else as Error err do:
+        return empty
+    end
+    if type_of(data) is not "map" do:
+        return empty
+    end
+
+    any ip_value = logsieve_json_value(data, "remote_addr", logsieve_json_value(data, "client_ip", logsieve_json_value(data, "ip", empty)))
+    any method_value = logsieve_json_value(data, "request_method", logsieve_json_value(data, "method", empty))
+    any target_value = logsieve_json_value(data, "request_uri", logsieve_json_value(data, "uri", logsieve_json_value(data, "path", empty)))
+    any status_value = logsieve_json_value(data, "status", logsieve_json_value(data, "status_code", empty))
+    boolean bytes_present = contains(data, "body_bytes_sent") or contains(data, "bytes_sent") or contains(data, "bytes")
+    any bytes_value = logsieve_json_value(data, "body_bytes_sent", logsieve_json_value(data, "bytes_sent", logsieve_json_value(data, "bytes", 0)))
+    any timestamp_value = logsieve_json_value(data, "time_local", logsieve_json_value(data, "timestamp", logsieve_json_value(data, "time", logsieve_json_value(data, "@timestamp", "-"))))
+    any agent_value = logsieve_json_value(data, "http_user_agent", logsieve_json_value(data, "user_agent", "-"))
+
+    if ip_value is empty or method_value is empty or target_value is empty or status_value is empty do:
+        return empty
+    end
+    if type_of(ip_value) is not "str" or type_of(method_value) is not "str" or type_of(target_value) is not "str" do:
+        return empty
+    end
+    if type_of(status_value) is "str" do:
+        if !(status_value matches p"[num]3") do:
+            return empty
+        end
+        status_value = to_number(status_value)
+    end
+    if type_of(status_value) is not "number" or status_value < 100 or status_value > 599 or math_floor(status_value) is not status_value do:
+        return empty
+    end
+    if type_of(bytes_value) is "str" do:
+        if bytes_value is "-" do:
+            bytes_value = 0
+            bytes_present = false
+        else if bytes_value matches p"[num]+" do:
+            bytes_value = to_number(bytes_value)
+        else do:
+            return empty
+        end
+    end
+    if type_of(bytes_value) is not "number" or bytes_value < 0 or math_floor(bytes_value) is not bytes_value do:
+        return empty
+    end
+
+    str method = str_upper(method_value)
+    str request = method + " " + target_value + " HTTP/1.1"
+    map parsed_request = logsieve_parse_request(request)
+    str path = "-"
+    if parsed_request["valid"] do:
+        path = logsieve_clean_target(target_value)
+    end
+
+    any duration = empty
+    str duration_unit = "ms"
+    if contains(data, "request_time") do:
+        any seconds = data["request_time"]
+        if type_of(seconds) is "number" and seconds >= 0 do:
+            duration = seconds * 1000
+            duration_unit = "s"
+        end
+    else if contains(data, "upstream_response_time") do:
+        any seconds = data["upstream_response_time"]
+        if type_of(seconds) is "number" and seconds >= 0 do:
+            duration = seconds * 1000
+            duration_unit = "s"
+        end
+    else if contains(data, "latency_ms") do:
+        any milliseconds = data["latency_ms"]
+        if type_of(milliseconds) is "number" and milliseconds >= 0 do:
+            duration = milliseconds
+        end
+    else if contains(data, "response_time_ms") do:
+        any milliseconds = data["response_time_ms"]
+        if type_of(milliseconds) is "number" and milliseconds >= 0 do:
+            duration = milliseconds
+        end
+    end
+
+    str timestamp = to_str(timestamp_value)
+    str hour = logsieve_timestamp_hour(timestamp_value)
+
+    return {
+        "line": line_number, "format": "json", "ip": ip_value,
+        "identity": "-", "user": "-", "timestamp": timestamp,
+        "hour": hour, "request": request, "method": parsed_request["method"],
+        "http_version": "1.1", "target": target_value, "path": path,
+        "request_valid": parsed_request["valid"], "status": status_value,
+        "bytes": bytes_value, "bytes_present": bytes_present,
+        "referer": "-", "agent": to_str(agent_value),
+        "duration_ms": duration, "duration_unit": duration_unit
+    }
+end

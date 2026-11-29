@@ -1,0 +1,326 @@
+use DLC:list
+use DLC:map
+use DLC:csv
+use DLC:json
+use DLC:filesystem
+use DLC:string
+use DLC:math
+use DLC:convert
+
+func logsieve_human_bytes(number bytes) do:
+    if bytes >= 1073741824 do:
+        return to_str(math_round(bytes / 1073741824, 2)) + " GiB"
+    end
+    if bytes >= 1048576 do:
+        return to_str(math_round(bytes / 1048576, 2)) + " MiB"
+    end
+    if bytes >= 1024 do:
+        return to_str(math_round(bytes / 1024, 2)) + " KiB"
+    end
+    return to_str(bytes) + " B"
+end
+
+func logsieve_print_count_table(str title, map counts, number limit) do:
+    print("\n" + title)
+    list rows = logsieve_top_rows(counts, limit)
+    if length(rows) is 0 do:
+        print("  (no data)")
+    else do:
+        loop repeat number i = 1 ~ length(rows) do:
+            print("  " + to_str(i) + ". " + rows[i][1] + "  " + to_str(rows[i][2]))
+        end
+    end
+end
+
+func logsieve_print_summary(map report) do:
+    print("\n============================================================")
+    print("LOGSIEVE ANALYSIS REPORT")
+    print("============================================================")
+    print("Source:          " + report["source"])
+    print("Generated:       " + report["generated_at"])
+    print("Non-empty lines: " + to_str(report["total_lines"]))
+    print("Parsed:          " + to_str(report["parsed_lines"]) + " (" + to_str(report["parse_rate"]) + "%)")
+    print("Malformed:       " + to_str(report["malformed_lines"]))
+    print("Blank lines:     " + to_str(report["blank_lines"]))
+    print("Invalid request: " + to_str(report["invalid_requests"]))
+    print("Requestless:     " + to_str(report["requestless_lines"]))
+    print("Formats:         Combined " + to_str(report["formats"]["combined"]) + " / Common " + to_str(report["formats"]["common"]) + " / JSON Lines " + to_str(report["formats"]["json"]))
+    print("Transferred:     " + logsieve_human_bytes(report["bytes_total"]))
+    print("Byte counts:     " + to_str(report["bytes_recorded_requests"]) + " recorded / " + to_str(report["bytes_missing_requests"]) + " unavailable")
+    print("HTTP failures:   " + to_str(report["failure_count"]))
+    print("5xx rate:        " + to_str(report["server_error_rate"]) + "%")
+    print("Timed requests:  " + to_str(report["duration_count"]))
+    if report["duration_count"] > 0 do:
+        print("Latency:         avg " + to_str(report["duration_avg_ms"]) + " ms / p95 " + to_str(report["duration_p95_ms"]) + " ms")
+    end
+    print("\nHTTP status classes")
+    print("  1xx: " + to_str(report["status_groups"]["1xx"]))
+    print("  2xx: " + to_str(report["status_groups"]["2xx"]))
+    print("  3xx: " + to_str(report["status_groups"]["3xx"]))
+    print("  4xx: " + to_str(report["status_groups"]["4xx"]))
+    print("  5xx: " + to_str(report["status_groups"]["5xx"]))
+    print("  other: " + to_str(report["status_groups"]["other"]))
+
+    logsieve_print_count_table("Top request paths", report["paths"], 10)
+    logsieve_print_count_table("Endpoints with 4xx / 5xx responses", report["error_paths"], 10)
+    logsieve_print_count_table("Endpoints with 5xx responses", report["server_error_paths"], 10)
+    logsieve_print_count_table("Top client addresses", report["clients"], 10)
+    logsieve_print_count_table("Clients with 4xx / 5xx responses", report["client_failures"], 10)
+    logsieve_print_count_table("Clients with 5xx responses", report["client_server_errors"], 10)
+    logsieve_print_path_health(report, 10)
+    logsieve_print_count_table("HTTP methods", report["methods"], 10)
+    logsieve_print_count_table("Exact HTTP status codes", report["statuses"], 15)
+    logsieve_print_count_table("Requests by hour (timestamp as recorded)", report["hours"], 24)
+    print("\n============================================================")
+end
+
+func logsieve_print_path_health(map report, number limit) do:
+    print("\nEndpoint health (ranked by request volume)")
+    list rows = logsieve_top_rows(report["paths"], limit)
+    if length(rows) is 0 do:
+        print("  (no request paths)")
+        return
+    end
+    loop repeat number i = 1 ~ length(rows) do:
+        str path = rows[i][1]
+        number requests = rows[i][2]
+        number failures = 0
+        number server_errors = 0
+        if contains(report["error_paths"], path) do:
+            failures = report["error_paths"][path]
+        end
+        if contains(report["server_error_paths"], path) do:
+            server_errors = report["server_error_paths"][path]
+        end
+        number failure_rate = math_round(failures / requests * 100, 2)
+        number server_rate = math_round(server_errors / requests * 100, 2)
+        print("  " + path + " | " + to_str(requests) + " req | " + to_str(failures) + " failed (" + to_str(failure_rate) + "%) | " + to_str(server_errors) + " server errors (" + to_str(server_rate) + "%)")
+    end
+end
+
+func logsieve_print_latency(map report) do:
+    print("\nResponse-time analysis (milliseconds)")
+    if report["duration_count"] is 0 do:
+        print("  No response-time fields were found in this input.")
+        return
+    end
+    print("  Samples: " + to_str(report["duration_count"]))
+    print("  Average: " + to_str(report["duration_avg_ms"]) + " ms")
+    print("  Minimum: " + to_str(report["duration_min_ms"]) + " ms")
+    print("  Maximum: " + to_str(report["duration_max_ms"]) + " ms")
+    print("  p50:     " + to_str(report["duration_p50_ms"]) + " ms")
+    print("  p95:     " + to_str(report["duration_p95_ms"]) + " ms")
+    print("  p99:     " + to_str(report["duration_p99_ms"]) + " ms")
+    print("  >=1s:    " + to_str(report["slow_requests"]))
+end
+
+func logsieve_endpoint_latency_csv(map report) do:
+    list rows = [["path", "samples", "average_ms", "max_ms"]]
+    list paths = list_sort(map_keys(report["path_duration_total"]))
+    if length(paths) > 0 do:
+        loop each str path in paths do:
+            number count = report["path_duration_count"][path]
+            add [logsieve_csv_safe(path), to_str(count), to_str(math_round(report["path_duration_total"][path] / count, 2)), to_str(report["path_duration_max"][path])] to rows
+        end
+    end
+    return csv_write(rows)
+end
+
+func logsieve_print_failures(map report) do:
+    print("\nHTTP failures (4xx / 5xx)")
+    list rows = report["failures"]
+    if length(rows) is 0 do:
+        print("  No HTTP failures were found in the retained sample.")
+        return
+    end
+    loop repeat number i = 1 ~ length(rows) do:
+        map row = rows[i]
+        print("  [" + to_str(row["status"]) + "] " + row["method"] + " " + row["target"] + " | " + row["ip"] + " | " + row["timestamp"])
+    end
+    if report["failure_count"] > length(rows) do:
+        print("  ... " + to_str(report["failure_count"] - length(rows)) + " more failures not retained in memory.")
+    end
+end
+
+func logsieve_print_malformed(map report) do:
+    print("\nMalformed access-log lines (first 20 only)")
+    list rows = report["malformed_samples"]
+    if length(rows) is 0 do:
+        print("  No malformed lines.")
+        return
+    end
+    loop repeat number i = 1 ~ length(rows) do:
+        print("  line " + to_str(rows[i]["line"]) + ": " + rows[i]["text"])
+    end
+end
+
+func logsieve_csv_safe(str value) do:
+    str trimmed = str_trim(value)
+    if str_starts_with(trimmed, "=") or str_starts_with(trimmed, "+") or str_starts_with(trimmed, "-") or str_starts_with(trimmed, "@") or str_starts_with(value, "\t") or str_starts_with(value, "\r") or str_starts_with(value, "\n") do:
+        return "'" + value
+    end
+    return value
+end
+
+func logsieve_count_csv(map counts) do:
+    list rows = [["name", "count"]]
+    list entries = map_entries(counts)
+    if length(entries) > 0 do:
+        loop repeat number i = 1 ~ length(entries) do:
+            add [logsieve_csv_safe(entries[i][1]), to_str(entries[i][2])] to rows
+        end
+    end
+    return csv_write(rows)
+end
+
+func logsieve_top_csv(map counts, number limit) do:
+    list rows = [["name", "count"]]
+    list ordered = logsieve_top_rows(counts, limit)
+    if length(ordered) > 0 do:
+        loop repeat number i = 1 ~ length(ordered) do:
+            add [logsieve_csv_safe(ordered[i][1]), to_str(ordered[i][2])] to rows
+        end
+    end
+    return csv_write(rows)
+end
+
+func logsieve_path_health_csv(map report, number limit) do:
+    list rows = [["path", "requests", "failures", "failure_rate_percent", "server_errors", "server_error_rate_percent"]]
+    list ordered = logsieve_top_rows(report["paths"], limit)
+    if length(ordered) > 0 do:
+        loop repeat number i = 1 ~ length(ordered) do:
+            str path = ordered[i][1]
+            number requests = ordered[i][2]
+            number failures = 0
+            number server_errors = 0
+            if contains(report["error_paths"], path) do:
+                failures = report["error_paths"][path]
+            end
+            if contains(report["server_error_paths"], path) do:
+                server_errors = report["server_error_paths"][path]
+            end
+            add [logsieve_csv_safe(path), to_str(requests), to_str(failures), to_str(math_round(failures / requests * 100, 2)), to_str(server_errors), to_str(math_round(server_errors / requests * 100, 2))] to rows
+        end
+    end
+    return csv_write(rows)
+end
+
+func logsieve_export(map report) do:
+    if !file_makedir("reports") do:
+        return false
+    end
+
+    list summary = [
+        ["metric", "value"],
+        ["source", logsieve_csv_safe(report["source"])],
+        ["generated_at", report["generated_at"]],
+        ["total_lines", to_str(report["total_lines"])],
+        ["parsed_lines", to_str(report["parsed_lines"])],
+        ["parse_rate_percent", to_str(report["parse_rate"])],
+        ["malformed_lines", to_str(report["malformed_lines"])],
+        ["blank_lines", to_str(report["blank_lines"])],
+        ["invalid_requests", to_str(report["invalid_requests"])],
+        ["requestless_lines", to_str(report["requestless_lines"])],
+        ["combined_format_lines", to_str(report["formats"]["combined"])],
+        ["common_format_lines", to_str(report["formats"]["common"])],
+        ["json_lines", to_str(report["formats"]["json"])],
+        ["bytes_total", to_str(report["bytes_total"])],
+        ["bytes_recorded_requests", to_str(report["bytes_recorded_requests"])],
+        ["bytes_missing_requests", to_str(report["bytes_missing_requests"])],
+        ["failure_count", to_str(report["failure_count"])],
+        ["server_error_rate_percent", to_str(report["server_error_rate"])],
+        ["status_1xx", to_str(report["status_groups"]["1xx"])],
+        ["status_2xx", to_str(report["status_groups"]["2xx"])],
+        ["status_3xx", to_str(report["status_groups"]["3xx"])],
+        ["status_4xx", to_str(report["status_groups"]["4xx"])],
+        ["status_5xx", to_str(report["status_groups"]["5xx"]) ]
+    ]
+
+    list failure_rows = [["line", "format", "timestamp", "ip", "method", "http_version", "target", "status", "bytes", "bytes_available", "user_agent"]]
+    if length(report["failures"]) > 0 do:
+        loop repeat number i = 1 ~ length(report["failures"]) do:
+            map row = report["failures"][i]
+            failure_rows = failure_rows + [[
+                to_str(row["line"]),
+                row["format"],
+                logsieve_csv_safe(row["timestamp"]),
+                logsieve_csv_safe(row["ip"]),
+                logsieve_csv_safe(row["method"]),
+                row["http_version"],
+                logsieve_csv_safe(row["target"]),
+                to_str(row["status"]),
+                to_str(row["bytes"]),
+                to_str(row["bytes_present"]),
+                logsieve_csv_safe(row["agent"])
+            ]]
+        end
+    end
+
+    list malformed_rows = [["line", "sample"]]
+    if length(report["malformed_samples"]) > 0 do:
+        loop repeat number j = 1 ~ length(report["malformed_samples"]) do:
+            malformed_rows = malformed_rows + [[
+                to_str(report["malformed_samples"][j]["line"]),
+                logsieve_csv_safe(report["malformed_samples"][j]["text"])
+            ]]
+        end
+    end
+
+    map serializable = {
+        "source": report["source"],
+        "generated_at": report["generated_at"],
+        "total_lines": report["total_lines"],
+        "blank_lines": report["blank_lines"],
+        "parsed_lines": report["parsed_lines"],
+        "malformed_lines": report["malformed_lines"],
+        "invalid_requests": report["invalid_requests"],
+        "parse_rate": report["parse_rate"],
+        "bytes_total": report["bytes_total"],
+        "bytes_recorded_requests": report["bytes_recorded_requests"],
+        "bytes_missing_requests": report["bytes_missing_requests"],
+        "failure_count": report["failure_count"],
+        "server_error_rate": report["server_error_rate"],
+        "status_groups": report["status_groups"],
+        "formats": report["formats"],
+        "requestless_lines": report["requestless_lines"],
+        "duration_count": report["duration_count"],
+        "duration_avg_ms": report["duration_avg_ms"],
+        "duration_min_ms": report["duration_min_ms"],
+        "duration_max_ms": report["duration_max_ms"],
+        "duration_p50_ms": report["duration_p50_ms"],
+        "duration_p95_ms": report["duration_p95_ms"],
+        "duration_p99_ms": report["duration_p99_ms"],
+        "slow_requests": report["slow_requests"],
+        "path_duration_total": report["path_duration_total"],
+        "path_duration_count": report["path_duration_count"],
+        "path_duration_max": report["path_duration_max"],
+        "methods": report["methods"],
+        "statuses": report["statuses"],
+        "paths": report["paths"],
+        "error_paths": report["error_paths"],
+        "server_error_paths": report["server_error_paths"],
+        "clients": report["clients"],
+        "client_failures": report["client_failures"],
+        "client_server_errors": report["client_server_errors"],
+        "hours": report["hours"]
+    }
+
+    boolean ok = true
+    ok = file_write("reports/summary.csv", csv_write(summary)) and ok
+    ok = file_write("reports/statuses.csv", logsieve_count_csv(report["statuses"])) and ok
+    ok = file_write("reports/methods.csv", logsieve_count_csv(report["methods"])) and ok
+    ok = file_write("reports/top-paths.csv", logsieve_top_csv(report["paths"], 100)) and ok
+    ok = file_write("reports/error-paths.csv", logsieve_top_csv(report["error_paths"], 100)) and ok
+    ok = file_write("reports/server-error-paths.csv", logsieve_top_csv(report["server_error_paths"], 100)) and ok
+    ok = file_write("reports/clients.csv", logsieve_count_csv(report["clients"])) and ok
+    ok = file_write("reports/client-errors.csv", logsieve_top_csv(report["client_failures"], 100)) and ok
+    ok = file_write("reports/client-server-errors.csv", logsieve_top_csv(report["client_server_errors"], 100)) and ok
+    ok = file_write("reports/path-health.csv", logsieve_path_health_csv(report, 100)) and ok
+    ok = file_write("reports/failures.csv", csv_write(failure_rows)) and ok
+    ok = file_write("reports/malformed.csv", csv_write(malformed_rows)) and ok
+    list duration_rows = [["metric", "value", "unit"], ["samples", to_str(report["duration_count"]), "count"], ["average", to_str(report["duration_avg_ms"]), "ms"], ["minimum", to_str(report["duration_min_ms"]), "ms"], ["maximum", to_str(report["duration_max_ms"]), "ms"], ["p50", to_str(report["duration_p50_ms"]), "ms"], ["p95", to_str(report["duration_p95_ms"]), "ms"], ["p99", to_str(report["duration_p99_ms"]), "ms"], ["at_least_1s", to_str(report["slow_requests"]), "count"]]
+    ok = file_write("reports/response-times.csv", csv_write(duration_rows)) and ok
+    ok = file_write("reports/endpoint-latency.csv", logsieve_endpoint_latency_csv(report)) and ok
+    ok = file_write("reports/report.json", to_json(serializable, 2)) and ok
+    return ok
+end

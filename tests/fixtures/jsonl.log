@@ -1,0 +1,5 @@
+{"remote_addr":"10.0.0.1","request_method":"GET","request_uri":"/api/items?id=1","status":200,"body_bytes_sent":512,"time_local":"21/Nov/2026:10:00:00 +0900","request_time":0.125}
+{"client_ip":"10.0.0.2","method":"POST","path":"/api/items","status_code":"500","bytes_sent":128,"timestamp":"21/Nov/2026:10:01:00 +0900","latency_ms":1500}
+{"ip":"10.0.0.1","method":"GET","uri":"/api/items?id=2","status":200,"bytes":256,"timestamp":"21/Nov/2026:10:02:00 +0900","response_time_ms":250}
+{"remote_addr":"10.0.0.3","request_method":"GET","request_uri":"/slow","status":200,"body_bytes_sent":1024,"request_time":2.0}
+not json
